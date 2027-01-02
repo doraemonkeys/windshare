@@ -36,8 +36,8 @@ func DiscoverPCP(input PCPDiscovery) ([]PCPServer, error) {
 		}
 		group := PCPServer{Egress: input.Egress}
 		for offset := 0; offset < len(data); offset += 16 {
-			address := netip.AddrFrom16([16]byte(data[offset : offset+16])).Unmap()
-			if validServer(address) {
+			raw := netip.AddrFrom16([16]byte(data[offset : offset+16]))
+			if address, ok := pcpServerAddr(raw); ok {
 				group.Addresses = append(group.Addresses, address)
 			}
 		}
@@ -68,38 +68,29 @@ func (options DHCPOptions) catalog(egress string) (pcpCatalog, error) {
 	}
 	var catalog pcpCatalog
 	for _, server := range servers {
-		catalog.add(server)
+		var v4, v6 r.RouterGroup
+		for _, address := range server.Addresses {
+			if address.Is4() {
+				v4 = append(v4, address)
+			} else {
+				v6 = append(v6, address)
+			}
+		}
+		if len(v4) > 0 {
+			catalog.v4 = append(catalog.v4, v4)
+		}
+		if len(v6) > 0 {
+			catalog.v6 = append(catalog.v6, v6)
+		}
 	}
 	return catalog, nil
 }
 
-func (c *pcpCatalog) add(server PCPServer) {
-	var v4, v6 r.RouterGroup
-	for _, raw := range server.Addresses {
-		address, ok := canonicalServerAddr(raw)
-		if !ok {
-			continue
-		}
-		if address.Is4() {
-			v4 = append(v4, address)
-		} else {
-			v6 = append(v6, address)
-		}
-	}
-	if len(v4) > 0 {
-		c.v4 = append(c.v4, v4)
-	}
-	if len(v6) > 0 {
-		c.v6 = append(c.v6, v6)
-	}
-}
-
 func (c pcpCatalog) forFamily(address netip.Addr) []r.RouterGroup {
-	address, ok := canonicalServerAddr(address)
-	if !ok {
+	if !address.IsValid() || zonedMappedIPv4(address) {
 		return nil
 	}
-	if address.Is4() {
+	if address.Is4() || address.Is4In6() {
 		return c.v4
 	}
 	return c.v6
@@ -111,22 +102,28 @@ func (c pcpCatalog) forRoute(router netip.Addr) r.RouterOffer {
 	if groups := c.forFamily(router); len(groups) > 0 {
 		return r.RouterOffer{Source: r.ProvisionedRouters, Groups: groups}
 	}
-	if !validServer(router) {
+	server, ok := pcpServerAddr(router)
+	if !ok {
 		return r.RouterOffer{}
 	}
-	return r.RouterOffer{Source: r.DefaultRouterFallback, Groups: []r.RouterGroup{{router.Unmap()}}}
+	return r.RouterOffer{Source: r.DefaultRouterFallback, Groups: []r.RouterGroup{{server}}}
 }
 
-func canonicalServerAddr(address netip.Addr) (netip.Addr, bool) {
-	if !address.IsValid() || (address.Zone() != "" && address.WithZone("").Is4In6()) {
+// Unmapping would silently discard a zone that cannot scope an IPv4 server.
+func zonedMappedIPv4(address netip.Addr) bool {
+	return address.Is4In6() && address.Zone() != ""
+}
+
+func pcpServerAddr(raw netip.Addr) (netip.Addr, bool) {
+	if !raw.IsValid() || zonedMappedIPv4(raw) {
 		return netip.Addr{}, false
 	}
-	return address.Unmap(), true
-}
-
-func validServer(address netip.Addr) bool {
-	address, ok := canonicalServerAddr(address)
-	return ok && !address.IsUnspecified() && !address.IsMulticast() && !address.IsLoopback()
+	address := raw.Unmap()
+	// IsUnspecified compares the zone too, but a zone cannot make :: routable.
+	if address.WithZone("").IsUnspecified() || address.IsMulticast() || address.IsLoopback() {
+		return netip.Addr{}, false
+	}
+	return address, true
 }
 
 func configuredPCPServers(configured []PCPServer, egress string) ([]PCPServer, error) {
@@ -139,11 +136,12 @@ func configuredPCPServers(configured []PCPServer, egress string) ([]PCPServer, e
 			return nil, r.ErrInvalid
 		}
 		addresses := make([]netip.Addr, len(server.Addresses))
-		for i, address := range server.Addresses {
-			if !validServer(address) {
+		for i, raw := range server.Addresses {
+			address, ok := pcpServerAddr(raw)
+			if !ok {
 				return nil, r.ErrInvalid
 			}
-			addresses[i] = address.Unmap()
+			addresses[i] = address
 		}
 		server.Addresses = addresses
 		result = append(result, server)
@@ -161,8 +159,8 @@ func dhcpV4PCPServers(data []byte, egress string) ([]PCPServer, error) {
 		}
 		group := PCPServer{Egress: egress}
 		for offset := 0; offset < length; offset += 4 {
-			address := netip.AddrFrom4([4]byte(data[offset : offset+4]))
-			if validServer(address) {
+			raw := netip.AddrFrom4([4]byte(data[offset : offset+4]))
+			if address, ok := pcpServerAddr(raw); ok {
 				group.Addresses = append(group.Addresses, address)
 			}
 		}
