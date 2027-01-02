@@ -10,28 +10,71 @@ import (
 	"github.com/windshare/windshare/core/urlhost"
 )
 
-// NormalizeSTUN accepts the UDP endpoint contract shared by native and browser ICE.
-// It only validates deployment data; it never resolves or probes the address.
+const (
+	stunScheme      = "stun:"
+	defaultSTUNPort = "3478"
+)
+
+// STUNTarget keeps the resolver host separate from the brackets used in a URI.
+type STUNTarget struct {
+	host string
+	port uint16
+}
+
+func (t STUNTarget) Host() string { return t.host }
+func (t STUNTarget) Port() uint16 { return t.port }
+
+func (t STUNTarget) URL() string {
+	host := t.host
+	if strings.ContainsRune(host, ':') {
+		host = "[" + host + "]"
+	}
+	return stunScheme + host + ":" + strconv.FormatUint(uint64(t.port), 10)
+}
+
+// NormalizeSTUN returns the canonical spelling used for catalog identity.
 func NormalizeSTUN(raw string) (string, error) {
-	if !strings.HasPrefix(raw, "stun:") || strings.ContainsAny(raw, "/?#@\\ \t\r\n") {
-		return "", fmt.Errorf("%w: STUN spelling", ErrInvalid)
-	}
-	parsed, err := url.Parse("stun://" + strings.TrimPrefix(raw, "stun:"))
-	if err != nil || parsed.Hostname() == "" || parsed.Port() == "" {
-		return "", fmt.Errorf("%w: STUN authority", ErrInvalid)
-	}
-	if strings.ContainsRune(parsed.Hostname(), ':') && !strings.HasPrefix(parsed.Host, "[") {
-		return "", fmt.Errorf("%w: STUN IPv6 brackets", ErrInvalid)
-	}
-	number, err := strconv.ParseUint(parsed.Port(), 10, 16)
-	if err != nil || number == 0 {
-		return "", fmt.Errorf("%w: STUN port", ErrInvalid)
-	}
-	host, err := normalizeICEHost(parsed)
+	target, err := ParseSTUN(raw)
 	if err != nil {
 		return "", err
 	}
-	return "stun:" + host + ":" + strconv.FormatUint(number, 10), nil
+	return target.URL(), nil
+}
+
+// ParseSTUN requires the explicit port shared by native and browser catalogs.
+func ParseSTUN(raw string) (STUNTarget, error) {
+	return parseSTUN(raw, "")
+}
+
+// ParseSTUNWithDefaultPort allows the RFC 7064 shorthand for direct discovery.
+func ParseSTUNWithDefaultPort(raw string) (STUNTarget, error) {
+	return parseSTUN(raw, defaultSTUNPort)
+}
+
+func parseSTUN(raw, defaultPort string) (STUNTarget, error) {
+	if len(raw) < len(stunScheme) || !strings.EqualFold(raw[:len(stunScheme)], stunScheme) || strings.ContainsAny(raw, "/?#@\\ \t\r\n") {
+		return STUNTarget{}, fmt.Errorf("%w: STUN spelling", ErrInvalid)
+	}
+	parsed, err := url.Parse("stun://" + raw[len(stunScheme):])
+	if err != nil || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":") {
+		return STUNTarget{}, fmt.Errorf("%w: STUN authority", ErrInvalid)
+	}
+	if strings.ContainsRune(parsed.Hostname(), ':') && !strings.HasPrefix(parsed.Host, "[") {
+		return STUNTarget{}, fmt.Errorf("%w: STUN IPv6 brackets", ErrInvalid)
+	}
+	portText := parsed.Port()
+	if portText == "" {
+		portText = defaultPort
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return STUNTarget{}, fmt.Errorf("%w: STUN port", ErrInvalid)
+	}
+	host, err := normalizeICEHost(parsed)
+	if err != nil {
+		return STUNTarget{}, err
+	}
+	return STUNTarget{host: host, port: uint16(port)}, nil
 }
 
 // ValidICEHost checks the same IP-literal and DNS spelling on direct and TURN paths.
@@ -56,9 +99,6 @@ func normalizeICEHost(parsed *url.URL) (string, error) {
 		return "", fmt.Errorf("%w: bracketed STUN host must be an IPv6 literal", ErrInvalid)
 	} else if err := ValidateDNSHost(host); err != nil {
 		return "", err
-	}
-	if strings.ContainsRune(host, ':') {
-		host = "[" + host + "]"
 	}
 	return host, nil
 }

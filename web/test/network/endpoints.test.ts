@@ -22,6 +22,9 @@ it('rejects STUN credentials, numeric aliases and non-UDP transports', () => {
   for (const raw of ['stun:127.1:3478', 'stun:2130706433:3478', 'turn:host:3478', 'stun:user@host:3478', 'stun:host:0',
     'stun:host:65536', 'stun:host_name:3478', 'stun:host:3478?transport=tcp', 'stun:%68ost:3478', 'stun:host\\other:3478']) expect(() => canonicalSTUN(raw)).toThrow()
   expect(canonicalSTUN('stun:STUN.Example:03478')).toBe('stun:stun.example:3478')
+  expect(canonicalSTUN('StUn:STUN.Example:03478')).toBe('stun:stun.example:3478')
+  expect(() => canonicalSTUN('ſtun:host:3478')).toThrow(TypeError)
+  expect(() => canonicalSTUN('STUN:host')).toThrow(TypeError)
   expect(canonicalSTUN('stun:[2001:db8:0:0::1]:3478')).toBe('stun:[2001:db8::1]:3478')
   expect(canonicalSTUN('stun:[::ffff:192.0.2.1]:3478')).toBe('stun:192.0.2.1:3478')
   expect(canonicalSTUN('stun:１９２。０。２。１:3478')).toBe('stun:192.0.2.1:3478')

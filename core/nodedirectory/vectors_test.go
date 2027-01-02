@@ -104,6 +104,7 @@ func TestBrowserDirectoryVectors(t *testing.T) {
 	replace("relay_ipv4_unicode_dot", "https://jp1.example", "https://192。0。2。1:8443/team", true)
 	replace("stun_mapped_v4", `"stun":null,"roles":["relay"]`, `"stun":["stun:[::ffff:c000:201]:3478"],"roles":["relay","stun"]`, false)
 	replace("stun_reserved_label", `"stun":null,"roles":["relay"]`, `"stun":["stun:cn--east.example:3478"],"roles":["relay","stun"]`, false)
+	replace("stun_uppercase_scheme", `"stun":null,"roles":["relay"]`, `"stun":["STUN:jp1.example:3478"],"roles":["relay","stun"]`, false)
 	zero := time.Time{}
 	for _, test := range []struct {
 		name          string

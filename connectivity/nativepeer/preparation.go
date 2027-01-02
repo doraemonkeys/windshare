@@ -345,7 +345,7 @@ func (p *PreparedAttempt) connect(ctx context.Context) (*pionpeer.Connection, er
 	_ = path.lease.PrepareTCP()
 	p.profile = n.selectProfileLocked(path, p.pool, p.request.Binding.AttemptSequence)
 	p.pool = icepolicy.ICEEndpointPool{}
-	iceConfiguration, err := iceconfig.NewDirect(p.profile.URLs())
+	iceConfiguration, err := iceconfig.NewDirectFromTargets(p.profile.STUNTargets())
 	if err == nil {
 		err = p.permit.commitSTUN(p.profile.EndpointCount())
 	}

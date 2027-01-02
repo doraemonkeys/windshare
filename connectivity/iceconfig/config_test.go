@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/windshare/windshare/core/networkendpoint"
 )
 
 func TestImmutableDiscoveryConfiguration(t *testing.T) {
@@ -36,12 +38,36 @@ func TestInvalidDiscoveryEndpoint(t *testing.T) {
 	}
 }
 
+func TestDirectFromTargetsOwnsValidatedSnapshot(t *testing.T) {
+	target, err := networkendpoint.ParseSTUN("STUN:[2001:0db8::1]:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []networkendpoint.STUNTarget{target}
+	connection, err := NewDirectFromTargets(targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets[0] = networkendpoint.STUNTarget{}
+	if got := connection.DiscoveryServers(); !slices.Equal(got, []STUNServer{{Host: "2001:db8::1", Port: 443}}) {
+		t.Fatalf("discovery servers = %v", got)
+	}
+	if _, err := NewDirectFromTargets(targets); !errors.Is(err, ErrConfiguration) {
+		t.Fatalf("zero target error = %v", err)
+	}
+	if _, err := NewDirectFromTargets(slices.Repeat([]networkendpoint.STUNTarget{target}, MaximumURLs+1)); !errors.Is(err, ErrConfiguration) {
+		t.Fatalf("too many targets error = %v", err)
+	}
+}
+
 func TestDirectDiscoveryNormalizesCanonicalSTUNEndpoints(t *testing.T) {
 	cases := []struct {
 		raw  string
 		want STUNServer
 	}{
 		{raw: "stun:stun.example", want: STUNServer{Host: "stun.example", Port: 3478}},
+		{raw: "STUN:stun.example:3478", want: STUNServer{Host: "stun.example", Port: 3478}},
+		{raw: "StUn:[2001:db8::1]", want: STUNServer{Host: "2001:db8::1", Port: 3478}},
 		{raw: "stun:STUN.Example:03478", want: STUNServer{Host: "stun.example", Port: 3478}},
 		{raw: "stun:192.0.2.1", want: STUNServer{Host: "192.0.2.1", Port: 3478}},
 		{raw: "stun:127.0.0.1:54321", want: STUNServer{Host: "127.0.0.1", Port: 54321}},
@@ -71,7 +97,7 @@ func TestDirectDiscoveryRejectsMalformedSTUNEndpoints(t *testing.T) {
 		"stun:",
 		"stun::3478",
 		"stuns:stun.example:5349",
-		"STUN:stun.example:3478",
+		"ſtun:stun.example:3478",
 		"stun://stun.example:3478",
 		"stun:stun.example/path",
 		"stun:stun.example:3478/path",

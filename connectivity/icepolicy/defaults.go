@@ -52,9 +52,10 @@ func (pool ICEEndpointPool) WithCommunity(entries []Endpoint) ICEEndpointPool {
 		seenURL[e.URL] = true
 		seenID[e.ID] = true
 	}
-	all := make([]Endpoint, len(pool.endpoints), min(MaximumCatalogEndpoints, len(pool.endpoints)+len(entries)))
+	all := make([]catalogEndpoint, len(pool.endpoints), min(MaximumCatalogEndpoints, len(pool.endpoints)+len(entries)))
 	copy(all, pool.endpoints)
-	for _, e := range entries {
+	for _, entry := range entries {
+		e := catalogEndpoint{Endpoint: entry}
 		if len(all) >= MaximumCatalogEndpoints {
 			break
 		}
@@ -86,9 +87,10 @@ func DirectoryPool(directory nodedirectory.Payload) ICEEndpointPool {
 	if targets == 0 {
 		return fallbacks
 	}
-	entries := make([]Endpoint, 0, min(MaximumCatalogEndpoints, targets+len(fallbacks.endpoints)))
+	entries := make([]catalogEndpoint, 0, min(MaximumCatalogEndpoints, targets+len(fallbacks.endpoints)))
 	byURL := make(map[string]int, min(MaximumCatalogEndpoints, targets))
-	add := func(entry Endpoint) bool {
+	add := func(raw Endpoint) bool {
+		entry := catalogEndpoint{Endpoint: raw}
 		entry.Origin = OriginDirectory
 		entry.Trust = "reviewed"
 		entry.Enabled = true

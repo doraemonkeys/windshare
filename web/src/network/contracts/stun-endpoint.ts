@@ -11,7 +11,8 @@ export class STUNTarget {
   readonly family: 'ipv4' | 'ipv6' | 'any'
 
   constructor(raw: string) {
-    const match = /^stun:(.+):(\d+)$/u.exec(raw)
+    // Unicode case folding would also accept a long s (ſ) in the ASCII scheme.
+    const match = /^[sS][tT][uU][nN]:(.+):(\d+)$/u.exec(raw)
     const port = Number(match?.[2])
     if (!match || port < 1 || port > 65535 || !Number.isInteger(port)) throw new TypeError('Invalid STUN endpoint')
     // IPv4-mapped IPv6 literals lose their brackets during host normalization.

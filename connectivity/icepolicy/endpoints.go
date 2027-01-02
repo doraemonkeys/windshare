@@ -63,22 +63,29 @@ func (e Endpoint) SupportsFamilies(ipv4, ipv6 bool) bool {
 	}
 }
 
+// Only catalog entries carry parsed targets. Callers can edit Endpoint values
+// without invalidating a target already selected by a live attempt.
+type catalogEndpoint struct {
+	Endpoint
+	target networkendpoint.STUNTarget
+}
+
 // ICEEndpointPool owns its entries. Every URL is canonical and literal addresses
 // are restricted to their matching family, including disabled catalog entries.
-type ICEEndpointPool struct{ endpoints []Endpoint }
+type ICEEndpointPool struct{ endpoints []catalogEndpoint }
 
 func NewICEEndpointPool(entries []Endpoint) (ICEEndpointPool, error) {
 	if len(entries) > MaximumCatalogEndpoints {
 		return ICEEndpointPool{}, ErrConfiguration
 	}
 	seen := make(map[string]bool, len(entries))
-	normalized := slices.Clone(entries)
-	for i := range normalized {
-		endpoint := &normalized[i]
-		if seen[endpoint.ID] || !endpoint.normalize() {
+	normalized := make([]catalogEndpoint, len(entries))
+	for i, entry := range entries {
+		normalized[i].Endpoint = entry
+		if seen[entry.ID] || !normalized[i].normalize() {
 			return ICEEndpointPool{}, ErrConfiguration
 		}
-		seen[endpoint.ID] = true
+		seen[entry.ID] = true
 	}
 	return ICEEndpointPool{endpoints: normalized}, nil
 }
@@ -92,7 +99,7 @@ func ParseLocalConfiguration(data []byte) (ICEEndpointPool, error) {
 	return NewICEEndpointPool(entries)
 }
 
-func (endpoint *Endpoint) normalize() bool {
+func (endpoint *catalogEndpoint) normalize() bool {
 	if endpoint.ID == "" || endpoint.Priority < 0 {
 		return false
 	}
@@ -107,15 +114,14 @@ func (endpoint *Endpoint) normalize() bool {
 }
 
 // Directory IDs depend on the canonical target, while local catalogs supply IDs.
-func (endpoint *Endpoint) normalizeTarget() bool {
-	canonical, err := networkendpoint.NormalizeSTUN(endpoint.URL)
+func (endpoint *catalogEndpoint) normalizeTarget() bool {
+	target, err := networkendpoint.ParseSTUN(endpoint.URL)
 	if err != nil || !endpoint.SupportsFamilies(true, true) {
 		return false
 	}
 	// A catalog can leave DNS names unconstrained. A literal only works on
 	// its own family, even when signed metadata carries no family hint.
-	if target, err := netip.ParseAddrPort(strings.TrimPrefix(canonical, "stun:")); err == nil {
-		ip := target.Addr().Unmap()
+	if ip, err := netip.ParseAddr(target.Host()); err == nil {
 		if !endpoint.SupportsFamilies(ip.Is4(), ip.Is6()) {
 			return false
 		}
@@ -125,7 +131,8 @@ func (endpoint *Endpoint) normalizeTarget() bool {
 			endpoint.Family = "ipv6"
 		}
 	}
-	endpoint.URL = canonical
+	endpoint.target = target
+	endpoint.URL = target.URL()
 	return true
 }
 
@@ -175,13 +182,26 @@ type GenerationFacts struct {
 type AttemptICEProfile struct {
 	id, generation     string
 	selectedAtSequence uint64
-	endpoints          []Endpoint
+	endpoints          []catalogEndpoint
 }
 
 func (p AttemptICEProfile) ID() string                  { return p.id }
 func (p AttemptICEProfile) NetworkGenerationID() string { return p.generation }
 func (p AttemptICEProfile) EndpointCount() int          { return len(p.endpoints) }
-func (p AttemptICEProfile) Endpoints() []Endpoint       { return slices.Clone(p.endpoints) }
+func (p AttemptICEProfile) Endpoints() []Endpoint {
+	out := make([]Endpoint, len(p.endpoints))
+	for i, e := range p.endpoints {
+		out[i] = e.Endpoint
+	}
+	return out
+}
+func (p AttemptICEProfile) STUNTargets() []networkendpoint.STUNTarget {
+	out := make([]networkendpoint.STUNTarget, len(p.endpoints))
+	for i, e := range p.endpoints {
+		out[i] = e.target
+	}
+	return out
+}
 func (p AttemptICEProfile) EndpointIDs() []string {
 	out := make([]string, len(p.endpoints))
 	for i, e := range p.endpoints {
@@ -207,9 +227,9 @@ func (p AttemptICEProfile) FailureDomains() []string {
 // A replacement allocation may lose a family within the same generation.
 // Keep the profile identity only when its generation and membership survive.
 func RebindAttemptProfile(profile AttemptICEProfile, request SelectionRequest, facts GenerationFacts) AttemptICEProfile {
-	endpoints := make([]Endpoint, 0, len(profile.endpoints))
+	endpoints := make([]catalogEndpoint, 0, len(profile.endpoints))
 	for _, endpoint := range profile.endpoints {
-		if endpointEligible(endpoint, request, facts, nil, nil) {
+		if endpointEligible(endpoint.Endpoint, request, facts, nil, nil) {
 			endpoints = append(endpoints, endpoint)
 		}
 	}
@@ -222,7 +242,7 @@ func RebindAttemptProfile(profile AttemptICEProfile, request SelectionRequest, f
 	return profileFromEndpoints(endpoints, request)
 }
 
-func profileFromEndpoints(endpoints []Endpoint, request SelectionRequest) AttemptICEProfile {
+func profileFromEndpoints(endpoints []catalogEndpoint, request SelectionRequest) AttemptICEProfile {
 	ids := make([]string, len(endpoints))
 	for i, endpoint := range endpoints {
 		ids[i] = endpoint.ID
@@ -246,9 +266,12 @@ func SelectAttemptProfile(pool ICEEndpointPool, request SelectionRequest, facts 
 		}
 	}
 	remaining := min(EndpointsPerProfile, max(0, EndpointsPerWave-len(used)))
-	candidates := make([]Endpoint, 0, len(pool.endpoints))
-	for _, endpoint := range pool.endpoints {
-		if endpointEligible(endpoint, request, facts, used, domains) {
+	// Sort references to the immutable catalog. Only the selected entries
+	// should be copied into the attempt or kept alive after the pool is gone.
+	candidates := make([]*catalogEndpoint, 0, len(pool.endpoints))
+	for i := range pool.endpoints {
+		endpoint := &pool.endpoints[i]
+		if endpointEligible(endpoint.Endpoint, request, facts, used, domains) {
 			candidates = append(candidates, endpoint)
 		}
 	}
@@ -261,12 +284,12 @@ func SelectAttemptProfile(pool ICEEndpointPool, request SelectionRequest, facts 
 		if left != right {
 			return left
 		}
-		return endpointLess(candidates[i], candidates[j], seed)
+		return endpointLess(candidates[i].Endpoint, candidates[j].Endpoint, seed)
 	})
-	selected := make([]Endpoint, 0, remaining)
+	selected := make([]catalogEndpoint, 0, remaining)
 	for len(candidates) > 0 && len(selected) < remaining {
 		index := diverseEndpointIndex(candidates, selected)
-		selected = append(selected, candidates[index])
+		selected = append(selected, *candidates[index])
 		candidates = append(candidates[:index], candidates[index+1:]...)
 	}
 	return profileFromEndpoints(selected, request)
@@ -318,7 +341,7 @@ func successfulProfileMember(endpoint string, request SelectionRequest, facts Ge
 	}
 	return false
 }
-func diverseEndpointIndex(candidates, selected []Endpoint) int {
+func diverseEndpointIndex(candidates []*catalogEndpoint, selected []catalogEndpoint) int {
 	if len(selected) == 0 {
 		return 0
 	}

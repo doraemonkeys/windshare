@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -152,18 +151,17 @@ func (p *Pool) stunAddresses(live serviceauthority.Descriptor, ip netip.Addr, re
 	var stun []string
 	if live.Services.STUN {
 		for _, address := range live.STUN {
-			normalized, err := networkendpoint.NormalizeSTUN(address)
+			target, err := networkendpoint.ParseSTUN(address)
 			if err != nil {
 				continue
 			}
-			host, port, err := net.SplitHostPort(strings.TrimPrefix(normalized, "stun:"))
-			if err != nil || !strings.EqualFold(host, relayHost) {
+			if !strings.EqualFold(target.Host(), relayHost) {
 				p.trace("community_stun_rejected", address, "host_mismatch")
 				continue
 			}
 			// Pion receives a checked numeric destination. No later DNS lookup
 			// can change the address between ICE selection and the UDP write.
-			stun = append(stun, "stun:"+net.JoinHostPort(ip.String(), port))
+			stun = append(stun, "stun:"+netip.AddrPortFrom(ip, target.Port()).String())
 			p.trace("community_stun_verified", address, ip.String())
 		}
 	}

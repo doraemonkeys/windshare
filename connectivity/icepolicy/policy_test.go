@@ -316,7 +316,7 @@ func TestDirectoryPoolPrioritizesDirectoryOverFallbacks(t *testing.T) {
 	pool := DirectoryPool(payload)
 	byURL := make(map[string]Endpoint, len(pool.endpoints))
 	for _, endpoint := range pool.endpoints {
-		byURL[endpoint.URL] = endpoint
+		byURL[endpoint.URL] = endpoint.Endpoint
 	}
 	if _, included := byURL["stun:us1.example:3478"]; !included {
 		t.Fatal("relay drain removed healthy STUN")
@@ -408,7 +408,7 @@ func TestDirectoryPoolRanksActiveAheadOfCanaryAndDraining(t *testing.T) {
 	})
 	byURL := make(map[string]Endpoint, len(mixed.endpoints))
 	for _, endpoint := range mixed.endpoints {
-		byURL[endpoint.URL] = endpoint
+		byURL[endpoint.URL] = endpoint.Endpoint
 	}
 	if byURL["stun:cn1.example:3478"].Priority != DirectoryNodeSTUNPriority ||
 		byURL["stun:jp1.example:3478"].Priority != DirectoryCanarySTUNPriority ||
@@ -477,7 +477,11 @@ func TestWithCommunityFiltersInvalidAndCollidingEntriesIndividually(t *testing.T
 	if len(base.endpoints) != baseCount {
 		t.Fatalf("base pool mutated: got %d entries, want %d", len(base.endpoints), baseCount)
 	}
-	if _, err := NewICEEndpointPool(merged.endpoints); err != nil {
+	entries := make([]Endpoint, len(merged.endpoints))
+	for i, e := range merged.endpoints {
+		entries[i] = e.Endpoint
+	}
+	if _, err := NewICEEndpointPool(entries); err != nil {
 		t.Fatalf("merged pool violates NewICEEndpointPool invariants: %v", err)
 	}
 	added := merged.endpoints[baseCount:]
@@ -527,7 +531,7 @@ func TestPoolStoresCanonicalSTUNURLs(t *testing.T) {
 		{ID: "idn", URL: "stun:bücher.example:3478", Family: "any", Trust: "local", Enabled: true},
 		{ID: "mapped", URL: "stun:[::ffff:192.0.2.1]:03478", Family: "any", Trust: "local", Enabled: true},
 		{ID: "upper-v6", URL: "stun:[2001:0DB8::0001]:3478", Family: "any", Trust: "local", Enabled: true},
-		{ID: "upper-dns", URL: "stun:STUN.EXAMPLE.COM:03478", Family: "any", Trust: "local", Enabled: true},
+		{ID: "upper-dns", URL: "StUn:STUN.EXAMPLE.COM:03478", Family: "any", Trust: "local", Enabled: true},
 	}
 	pool, err := NewICEEndpointPool(entries)
 	if err != nil {
@@ -595,7 +599,7 @@ func TestDirectoryPoolCanonicalizesAndDeduplicatesSTUNURLs(t *testing.T) {
 	byURL := make(map[string]Endpoint, len(pool.endpoints))
 	counts := make(map[string]int, len(pool.endpoints))
 	for _, endpoint := range pool.endpoints {
-		byURL[endpoint.URL] = endpoint
+		byURL[endpoint.URL] = endpoint.Endpoint
 		counts[endpoint.URL]++
 	}
 	if counts[ExistingDefaultSTUNServer] != 1 {
@@ -723,5 +727,28 @@ func TestMappedIPv4SelectsAndRetainsIPv4Profile(t *testing.T) {
 	rebound := RebindAttemptProfile(v4Profile, mappedReq, GenerationFacts{})
 	if got := rebound.EndpointIDs(); !slices.Equal(got, []string{"v4"}) || rebound.ID() != v4Profile.ID() {
 		t.Errorf("rebinding native IPv4 as mapped IPv4 changed the profile: %v -> %v", v4Profile, rebound)
+	}
+}
+
+func TestReboundTargetsFollowSelectedMetadata(t *testing.T) {
+	pool, err := NewICEEndpointPool([]Endpoint{
+		{ID: "v6", URL: "STUN:[2001:0db8::1]:443", Family: "any", Trust: "local", Enabled: true, Priority: 1},
+		{ID: "v4", URL: "stun:[::ffff:192.0.2.1]:03478", Family: "any", Trust: "local", Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := selection()
+	profile := SelectAttemptProfile(pool, request, GenerationFacts{})
+	targets := profile.STUNTargets()
+	if len(targets) != 2 || targets[0].Host() != "2001:db8::1" || targets[0].Port() != 443 {
+		t.Fatalf("unexpected primary targets: %v", targets)
+	}
+	targets[1] = targets[0]
+	request.IPv6 = false
+	rebound := RebindAttemptProfile(profile, request, GenerationFacts{})
+	got := rebound.STUNTargets()
+	if len(got) != 1 || got[0].Host() != "192.0.2.1" || got[0].Port() != 3478 || got[0].URL() != rebound.Endpoints()[0].URL {
+		t.Fatalf("rebound targets %v do not match IPv4 selection %v", got, rebound.Endpoints())
 	}
 }

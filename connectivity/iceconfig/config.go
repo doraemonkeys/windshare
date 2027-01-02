@@ -3,10 +3,7 @@ package iceconfig
 
 import (
 	"errors"
-	"net"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/windshare/windshare/core/networkendpoint"
 )
@@ -14,7 +11,6 @@ import (
 const (
 	MaximumURLs     = 8
 	MaximumURLBytes = 512
-	defaultSTUNPort = "3478"
 )
 
 var ErrConfiguration = errors.New("invalid ICE connection configuration")
@@ -34,46 +30,33 @@ func NewDirect(discovery []string) (Connection, error) {
 	if len(discovery) > MaximumURLs {
 		return Connection{}, ErrConfiguration
 	}
-	servers := make([]STUNServer, len(discovery))
+	var targets [MaximumURLs]networkendpoint.STUNTarget
 	for i, raw := range discovery {
-		server, err := parseSTUNServer(raw)
+		if len(raw) > MaximumURLBytes {
+			return Connection{}, ErrConfiguration
+		}
+		target, err := networkendpoint.ParseSTUNWithDefaultPort(raw)
 		if err != nil {
 			return Connection{}, ErrConfiguration
 		}
-		servers[i] = server
+		targets[i] = target
 	}
-	return Connection{discovery: servers}, nil
+	return NewDirectFromTargets(targets[:len(discovery)])
 }
 
-func parseSTUNServer(raw string) (STUNServer, error) {
-	if len(raw) > MaximumURLBytes || !strings.HasPrefix(raw, "stun:") {
-		return STUNServer{}, ErrConfiguration
+// NewDirectFromTargets avoids rebuilding and parsing URIs for each ICE attempt.
+func NewDirectFromTargets(targets []networkendpoint.STUNTarget) (Connection, error) {
+	if len(targets) > MaximumURLs {
+		return Connection{}, ErrConfiguration
 	}
-	authority := strings.TrimPrefix(raw, "stun:")
-	if authority == "" {
-		return STUNServer{}, ErrConfiguration
-	}
-	candidate := raw
-	if strings.HasPrefix(authority, "[") {
-		if strings.HasSuffix(authority, "]") {
-			candidate = raw + ":" + defaultSTUNPort
+	servers := make([]STUNServer, len(targets))
+	for i, target := range targets {
+		if target.Port() == 0 {
+			return Connection{}, ErrConfiguration
 		}
-	} else if !strings.ContainsRune(authority, ':') {
-		candidate = raw + ":" + defaultSTUNPort
+		servers[i] = STUNServer{Host: target.Host(), Port: target.Port()}
 	}
-	normalized, err := networkendpoint.NormalizeSTUN(candidate)
-	if err != nil {
-		return STUNServer{}, ErrConfiguration
-	}
-	host, portText, err := net.SplitHostPort(strings.TrimPrefix(normalized, "stun:"))
-	if err != nil {
-		return STUNServer{}, ErrConfiguration
-	}
-	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || port == 0 {
-		return STUNServer{}, ErrConfiguration
-	}
-	return STUNServer{Host: host, Port: uint16(port)}, nil
+	return Connection{discovery: servers}, nil
 }
 
 func (c Connection) DiscoveryServers() []STUNServer { return slices.Clone(c.discovery) }

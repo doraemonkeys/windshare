@@ -136,7 +136,7 @@ func probeSTUN(ctx context.Context, mux hoststun.Binding, locals [2]netip.AddrPo
 	now := time.Now()
 	request := icepolicy.NewSelectionRequest(1, now, 1, now, ips)
 	profile := icepolicy.SelectAttemptProfile(pool, request, icepolicy.GenerationFacts{})
-	connection, err := iceconfig.NewDirect(profile.URLs())
+	connection, err := iceconfig.NewDirectFromTargets(profile.STUNTargets())
 	if err != nil {
 		return []Check{inspectionError(STUN, NetworkInvalid)}
 	}

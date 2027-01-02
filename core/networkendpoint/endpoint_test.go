@@ -91,6 +91,7 @@ func TestWebSocketBasePreservesTheDialTargetAndSanitizesRepairHints(t *testing.T
 
 func TestSTUNAuthorityCannotAcquireTransportOrCredentials(t *testing.T) {
 	for raw, want := range map[string]string{
+		"StUn:STUN.Example:03478": "stun:stun.example:3478",
 		"stun:STUN.Example:03478": "stun:stun.example:3478", "stun:192.0.2.1:3478": "stun:192.0.2.1:3478",
 		"stun:[2001:db8:0:0::1]:3478": "stun:[2001:db8::1]:3478", "stun:[::ffff:192.0.2.1]:3478": "stun:192.0.2.1:3478",
 	} {
@@ -103,7 +104,7 @@ func TestSTUNAuthorityCannotAcquireTransportOrCredentials(t *testing.T) {
 		"stun:host:0", "stun:host:65536", "stun:host:1?transport=tcp", "stun:host:1#secret", "stun:host_name:3478",
 		"stun:-host:3478", "stun:127.1:3478", "stun:2130706433:3478", "stun:[bad]:3478", "stun:[192.0.2.1]:3478",
 		"stun:[xn--bcher-kva.example]:3478", "stun:[bücher.example]:3478", "stun:[\uff11\uff12\uff17.\uff10.\uff10.\uff11]:3478",
-		"stun:host:abc", "stun:host\\other:3478"} {
+		"ſtun:host:3478", "STUN:host", "stun:host:abc", "stun:host\\other:3478"} {
 		if _, err := NormalizeSTUN(raw); err == nil {
 			t.Fatal(raw)
 		}
